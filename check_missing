@@ -1,0 +1,148 @@
+#!/bin/bash
+
+. "$(dirname "$0")/render_common.sh"
+
+product=""
+
+usage() {
+	echo "Usage:"
+	echo "  ./check_missing <product name>"
+	echo "  ./check_missing all"
+	echo "  ./check_missing -h"
+	echo
+	echo "Checks source files in ./<product> and reports complete and incomplete image sets."
+	echo "Use 'all' to check every product source folder next to this script, excluding processed, output, v0*, *_legs, *_composite, and Comp."
+}
+
+asset_type() {
+	local name=$1
+
+	if [[ $name == *"_cloth" ]]; then
+		echo "cloth"
+	elif [[ $name == *"_legs" ]]; then
+		echo "legs"
+	else
+		echo "other"
+	fi
+}
+
+parse_args() {
+	for arg in "$@"
+	do
+		case "$arg" in
+			-h|--help) usage; exit 0 ;;
+			*)
+				if [ -z "$product" ]; then
+					product=$arg
+				else
+					echo "Unknown argument: $arg"
+					usage
+					exit 1
+				fi
+				;;
+		esac
+	done
+}
+
+run_product() {
+	local product=$1
+	shopt -s nullglob
+	local files=()
+	local bases=()
+	local line
+	local count
+	local missing
+	local present
+	local type
+	local total=0
+	local incomplete=0
+	local complete=0
+	local cloth_incomplete=0
+	local legs_incomplete=0
+	local other_incomplete=0
+
+	files=("${product}"/*.png)
+	if [ "${#files[@]}" -eq 0 ]; then
+		echo "$product: no PNG files found in ./${product}"
+		return 1
+	fi
+
+	while IFS= read -r line
+	do
+		bases+=("$line")
+	done < <(
+		for file in "${files[@]}"
+		do
+			if [[ $file == *"front"* ]]; then
+				basename -- "${file%%_front*}"
+			elif [[ $file == *"side"* ]]; then
+				basename -- "${file%%_side*}"
+			elif [[ $file == *"back"* ]]; then
+				basename -- "${file%%_back*}"
+			fi
+		done | sort -u
+	)
+
+	total=${#bases[@]}
+	echo "$product"
+	echo "Found ${#files[@]} file(s), ${total} image set(s)."
+	printf "%-9s %-6s %-13s %-17s %-17s %s\n" "Status" "Type" "Views" "Present Cameras" "Missing Cameras" "Set"
+
+	for line in "${bases[@]}"
+	do
+		files=("${product}"/"${line}"_*)
+		count=${#files[@]}
+		type=$(asset_type "$line")
+		if [ ! "$count" -eq 3 ]; then
+			incomplete=$((incomplete + 1))
+			missing=()
+			present=()
+
+			if test -f "${product}/${line}_front.png"; then
+				present+=("front")
+			else
+				missing+=("front")
+			fi
+			if test -f "${product}/${line}_side.png"; then
+				present+=("side")
+			else
+				missing+=("side")
+			fi
+			if test -f "${product}/${line}_back.png"; then
+				present+=("back")
+			else
+				missing+=("back")
+			fi
+
+			case "$type" in
+				cloth) cloth_incomplete=$((cloth_incomplete + 1)) ;;
+				legs) legs_incomplete=$((legs_incomplete + 1)) ;;
+				*) other_incomplete=$((other_incomplete + 1)) ;;
+			esac
+
+			printf "%s%-9s%s %-6s %-13s %-17s %-17s %s\n" "$red" "MISSING" "$reset" "$type" "${count}/3 present" "${present[*]}" "${missing[*]}" "$line"
+		else
+			complete=$((complete + 1))
+			printf "%s%-9s%s %-6s %-13s %-17s %-17s %s\n" "$green" "OK" "$reset" "$type" "3/3 present" "front side back" "-" "$line"
+		fi
+	done
+
+	if [ "$incomplete" -eq 0 ]; then
+		echo "${green}Summary: ${complete}/${total} complete. All image sets have front, side, and back.${reset}"
+	else
+		echo "${yellow}Summary: ${complete}/${total} complete, ${incomplete}/${total} incomplete.${reset}"
+		echo "Missing by type: cloth=${cloth_incomplete}, legs=${legs_incomplete}, other=${other_incomplete}"
+	fi
+}
+
+parse_args "$@"
+
+if [[ -z "$product" ]]; then
+	usage
+elif [[ "$product" == "all" ]]; then
+	setup_colors
+	run_all_products "Checking"
+else
+	setup_colors
+	run_product "$product"
+fi

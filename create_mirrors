@@ -1,0 +1,186 @@
+#!/bin/bash
+
+. "$(dirname "$0")/render_common.sh"
+
+product=""
+
+usage() {
+	echo "Usage:"
+	echo "  ./create_mirrors <product name> [--dry-run] [--force]"
+	echo "  ./create_mirrors all [--dry-run] [--force]"
+	echo "  ./create_mirrors -h"
+	echo
+	echo "Creates mirrored variants from processed images in ./processed/<product> into ./processed/<product>/mirrored."
+	echo "By default, existing output files are skipped. Use --force to overwrite them."
+	echo "Use --dry-run to preview what would be created or overwritten without writing files."
+}
+
+parse_args() {
+	for arg in "$@"
+	do
+		case "$arg" in
+			-h|--help) usage; exit 0 ;;
+			--dry-run) dry_run=true ;;
+			--force) force=true ;;
+			*)
+				if [ -z "$product" ]; then
+					product=$arg
+				else
+					echo "Unknown argument: $arg"
+					usage
+					exit 1
+				fi
+				;;
+		esac
+	done
+}
+
+run_product() {
+	local product=$1
+	shopt -s nullglob
+	local input_dir="processed/${product}"
+	local created=0
+	local skipped=0
+	local overwritten=0
+	local failed=0
+    
+    pairs=()
+    
+    # Newman
+    if [ "$product" == "Newman" ]; then
+        pairs+=("S02-3CL3SDR:S02-3SDL3CR")
+        pairs+=("S02-2DL25CR:S02-25CL2DR")
+        pairs+=("S02-3DL3CR:S02-3CL3DR")
+        pairs+=("S02-3SDLC3CR:S02-3CLC3SDR")
+        pairs+=("S02-1C90LC3CR:S02-3CLC1C90R")
+    
+    # Bob
+    elif [ "$product" == "Bob" ]; then
+        pairs+=("S69-2DL25CR:S69-25CL2DR")
+        pairs+=("S69-3DL3CR:S69-3CL3DR")
+        pairs+=("S69-3DL1C90R:S69-1C90L3DR")
+
+    # Naomi
+    elif [ "$product" == "Naomi" ]; then
+        pairs+=("S43-3CL3SDR:S43-3SDL3CR")
+        pairs+=("S43-2DL25CR:S43-25CL2DR")
+        pairs+=("S43-1C90L3DR:S43-3DL1C90R")
+
+    #Bond
+    elif [ "$product" == "Bond" ]; then
+        pairs+=("S70-3DL1C90R:S70-1C90L3DR")
+
+    # Abbott
+    elif [ "$product" == "Abbott" ]; then
+        pairs+=("S03-1DL2CR:S03-2CL1DR")
+    
+    # Don
+    elif [ "$product" == "Don" ]; then
+        pairs+=("S53-15CL15F1:S53-F11515CR")
+        pairs+=("S53-1SDLCL1SDR:S53-1SDLCR1SDR") # Siin mirror kood oli vale!!!
+        pairs+=("S53-2CL2CLF1:S53-F1CR22CR")
+        pairs+=("S53-2CLCL2CR:S53-2CLCR2CR")
+        pairs+=("S53-2CL:S53-CR2")
+        pairs+=("S53-15CL1SDR:S53-1SDL15CR")
+        pairs+=("S53-1SDRKTL:S53-1SDLKTR")
+    
+    # Meta
+    elif [ "$product" == "Meta" ]; then
+        pairs+=("S01-2DL2CR:S01-2CL2DR")
+    
+    # Simon
+    elif [ "$product" == "Simon" ]; then
+        pairs+=("S31-1DBL2CBR:S31-2CBL1DBR")
+        pairs+=("S31-2DBL3CBR:S31-3CBL2DBR")
+    
+    # Laguuna
+    elif [ "$product" == "Laguuna" ]; then
+        pairs+=("S18-2DL3CR:S18-3CL2DR")
+
+    # Groovy
+    elif [ "$product" == "Groovy" ]; then
+        pairs+=("S55-25CLDR:S55-DL25CR")
+
+    # Harles
+    elif [ "$product" == "Harles" ]; then
+        pairs+=("S72-15CL1DSR:S72-1DSL15CR")
+        pairs+=("S72-15CL1DMR:S72-1DML15CR")
+        pairs+=("S72-15CLCSR:S72-CSL15CR")
+        pairs+=("S72-3CL1DSR:S72-1DSL3CR")
+        pairs+=("S72-3CL1DMR:S72-1DML3CR")
+        pairs+=("S72-3CLCSR:S72-CSL3CR")
+    
+    else
+        echo "No mirror rules for $product"
+        return 0
+    fi
+
+    FOLDER="${input_dir}/mirrored"
+    counter=0
+
+    for pair in "${pairs[@]}"; do
+        model=${pair%%:*}
+        mirror=${pair#*:}
+        echo "${model} | ${mirror}"
+
+        for file in "${input_dir}"/*"${model}"*.png; do
+            if [[ $file == *"${mirror}"* ]]; then
+                echo "MIRROR already exist: $(basename -- $file)"
+            fi
+        done
+
+        for file in "${input_dir}"/*"${model}"*.png; do
+            counter=$(($counter +1))
+
+            old_name="$(basename -- "$file")"
+            new_name="${old_name/${model}/${mirror}}"
+
+            FILE="${FOLDER}/${new_name}"
+            existed=false
+            test -f "$FILE" && existed=true
+            if $existed && ! $force; then
+                skipped=$((skipped + 1))
+                echo "$counter File exists: $FILE"
+            elif $dry_run; then
+                if $existed; then
+                    overwritten=$((overwritten + 1))
+                    echo "$counter Would overwrite: $FILE"
+                else
+                    created=$((created + 1))
+                    echo "$counter Would create: $FILE"
+                fi
+            else
+                mkdir -p "$FOLDER"
+                if "$imagemagick" -flop "$file" "${FOLDER}/${new_name}"; then
+                    if $existed; then
+                        overwritten=$((overwritten + 1))
+                    else
+                        created=$((created + 1))
+                    fi
+                    echo "$counter Mirrored and renamed: $old_name >> $new_name"
+                else
+                    failed=$((failed + 1))
+                    echo "$counter ERROR: could not create $FILE"
+                fi
+            fi
+        done
+    done
+    if $dry_run; then
+        print_write_summary "Dry run" "$counter" "$counter" "$created" "$overwritten" "$skipped" "$failed"
+    else
+        print_write_summary "Done" "$counter" "$counter" "$created" "$overwritten" "$skipped" "$failed"
+    fi
+}
+
+parse_args "$@"
+
+if [[ -z "$product" ]]; then
+	usage
+else
+	setup_imagemagick
+	if [[ "$product" == "all" ]]; then
+		run_all_products "Mirroring"
+	else
+		run_product "$product"
+	fi
+fi

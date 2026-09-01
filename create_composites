@@ -1,0 +1,238 @@
+#!/bin/bash
+
+. "$(dirname "$0")/render_common.sh"
+
+product=""
+
+usage() {
+	echo "Usage:"
+	echo "  ./create_composites <product name> [--dry-run] [--force]"
+	echo "  ./create_composites all [--dry-run] [--force]"
+	echo "  ./create_composites -h"
+	echo
+	echo "Composites body and leg images from ./<product> into ./processed/<product>_composite."
+	echo "By default, existing output files are skipped. Use --force to overwrite them."
+	echo "Use --dry-run to preview what would be created or overwritten without writing files."
+}
+
+parse_args() {
+	for arg in "$@"
+	do
+		case "$arg" in
+			-h|--help) usage; exit 0 ;;
+			--dry-run) dry_run=true ;;
+			--force) force=true ;;
+			*)
+				if [ -z "$product" ]; then
+					product=$arg
+				else
+					echo "Unknown argument: $arg"
+					usage
+					exit 1
+				fi
+				;;
+		esac
+	done
+}
+
+run_product() {
+	local product=$1
+	shopt -s nullglob
+	local models=()
+	local line
+	local total=0
+	local processed_count=0
+	local created=0
+	local skipped=0
+	local overwritten=0
+	local failed=0
+	local source_dir="${source_root}/${product}"
+	local output_dir="${processed_root}/${product}_composite"
+
+	while IFS= read -r line
+	do
+		models+=("$line")
+	done < <(
+		for file in "${source_dir}"/*side_0000.png "${source_dir}"/*side.png
+		do
+			prod_file="$(basename -- "$file")"
+			if [[ $prod_file == *"open"* ]]
+			then
+				echo "$prod_file" | cut -f1,2 -d'_'
+			else
+				echo "$prod_file" | cut -f1 -d'_'
+			fi
+		done | sort -u
+	)
+
+	camArray=( side front back )
+
+	for line in "${models[@]}"
+	do
+		if [[ $line == *"open"* ]]; then
+			state="open"
+		else
+			state="closed"
+		fi
+
+		for c in "${camArray[@]}"
+		do
+			legs=()
+			bodies=()
+			for file in "${source_dir}"/"${line}"_*
+			do
+				if [[ $state == "open" && ! $file == *"open"* ]]; then
+					continue
+				fi
+				if [[ $state == "closed" && $file == *"open"* ]]; then
+					continue
+				fi
+				if matches_camera "$file" "$c"; then
+					if [[ $file == *"legs"* ]]; then
+						legs+=("$file")
+					else
+						bodies+=("$file")
+					fi
+				fi
+			done
+			total=$((total + ${#legs[@]} * ${#bodies[@]}))
+		done
+	done
+
+	if [ "$total" -eq 0 ]; then
+		echo "${product}: no matching body/leg combinations found."
+		return 0
+	fi
+
+	echo "Compositing ${product}: ${total} file(s)"
+
+	for line in "${models[@]}"
+	do
+		if [[ $line == *"open"* ]]; then
+			state="open"
+		else
+			state="closed"
+		fi
+
+		for c in "${camArray[@]}"
+		do
+			cloth=true
+			has_legs=false
+			myfiles=()
+			for file in "${source_dir}"/"${line}"_*
+			do
+				if [[ $state == "open" && ! $file == *"open"* ]]; then
+					continue
+				fi
+				if [[ $state == "closed" && $file == *"open"* ]]; then
+					continue
+				fi
+				if matches_camera "$file" "$c"; then
+					if [[ $file == *"legs"* ]]; then
+						has_legs=true
+						myfiles+=("$file")
+					fi
+					if $cloth; then
+						cloth=false
+						myfiles+=("$file")
+					fi
+				fi
+			done
+			if [ "${#myfiles[@]}" -eq 0 ] || ! $has_legs; then
+				continue
+			fi
+			if ! $dry_run; then
+				if ! cropData=$("$imagemagick" "${myfiles[@]}" -background None -layers Flatten -trim -format '%wx%h%O' info:); then
+					echo
+					echo "ERROR: could not calculate crop data for ${product}/${line} ${c}"
+					failed=$((failed + 1))
+					continue
+				fi
+			fi
+
+			for file in "${source_dir}"/"${line}"_*
+			do
+				if [[ $state == "open" && ! $file == *"open"* ]]; then
+					continue
+				fi
+				if [[ $state == "closed" && $file == *"open"* ]]; then
+					continue
+				fi
+				if matches_camera "$file" "$c"; then
+					if [[ $file == *"legs"* ]]; then
+						continue
+					fi
+
+					filename=$(basename -- "$file" .png)
+					filename=${filename//"${c}_0000"/}
+					filename=${filename//"${c}"/}
+
+					for leg in "${myfiles[@]}"
+					do
+						if [[ $leg != *"legs"* ]]; then
+							continue
+						fi
+
+						legname=$(basename -- "$leg")
+						legname=${legname#*_legs_}
+						legname=${legname//"_0000"/}
+						outputfilename="$filename$legname"
+						target="${output_dir}/${outputfilename}"
+						existed=false
+						test -f "$target" && existed=true
+
+						processed_count=$((processed_count + 1))
+						progress "$processed_count" "$total" "$outputfilename"
+
+						if $existed && ! $force; then
+							skipped=$((skipped + 1))
+							continue
+						fi
+
+						if $dry_run; then
+							if $existed; then
+								overwritten=$((overwritten + 1))
+							else
+								created=$((created + 1))
+							fi
+							continue
+						fi
+
+						mkdir -p "$output_dir"
+						if "$imagemagick" "$leg" "$file" -background None -layers Flatten -crop "$cropData" "$target"; then
+							if $existed; then
+								overwritten=$((overwritten + 1))
+							else
+								created=$((created + 1))
+							fi
+						else
+							echo
+							echo "ERROR: could not create $target"
+							failed=$((failed + 1))
+						fi
+					done
+				fi
+			done
+		done
+	done
+
+	echo
+	if $dry_run; then
+		print_write_summary "Dry run" "$total" "$processed_count" "$created" "$overwritten" "$skipped" "$failed"
+	else
+		print_write_summary "Done" "$total" "$processed_count" "$created" "$overwritten" "$skipped" "$failed"
+	fi
+}
+
+parse_args "$@"
+if [ -z "$product" ]; then
+	usage
+	exit 0
+fi
+
+setup_imagemagick
+if [[ "$product" == "all" ]]; then
+	run_all_products "Compositing"
+else
+	run_product "$product"
+fi

@@ -1,0 +1,9 @@
+*
+
+!/.gitignore
+!/README.md
+!/check_missing
+!/create_composites
+!/create_mirrors
+!/process_images
+!/render_common.sh
